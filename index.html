@@ -1,0 +1,1873 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+	<title>仓库货架查询系统</title>
+
+	<!-- PWA 配置 -->
+	<link rel="manifest" href="manifest.json">
+	<meta name="theme-color" content="#3498db">
+	<meta name="mobile-web-app-capable" content="yes">
+	<!-- iOS Safari 专用支持 -->
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="default">
+	<meta name="apple-mobile-web-app-title" content="仓库管理">
+	<link rel="apple-touch-icon" href="icon-192.png">
+	<link rel="icon" href="icon-192.png" type="image/png">
+
+	<script defer src="https://cdn.bootcdn.net/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+	<style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		
+		/* 【核心修复】全局强制开启硬件加速，解决编辑器内预览跳屏 */
+		html, body { -webkit-overflow-scrolling: touch; overflow-scrolling: touch; min-height: 100vh; min-height: 100dvh; }
+		body { 
+			font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; 
+			background-color: #f5f7fa; color: #333; padding: 15px; 
+			padding-top: calc(15px + env(safe-area-inset-top, 0px));
+			padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); 
+		}
+
+		/* 给底部导航和弹窗开启 GPU 渲染层（注意：.container 和 .view-section 不能加 transform，
+		   否则会给内部的 position:fixed 元素（悬浮按钮、底部搜索框）建立错误的定位基准，
+		   导致它们相对"这个容器"定位而不是相对"整个屏幕"定位，看起来像飘在容器顶部） */
+		.bottom-nav, .modal-content {
+			-webkit-transform: translate3d(0,0,0); transform: translate3d(0,0,0);
+			-webkit-backface-visibility: hidden; backface-visibility: hidden;
+		}
+
+		.container { max-width: 600px; margin: 0 auto; }
+		h1 { text-align: center; color: #2c3e50; font-size: 22px; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 2px solid #3498db; }
+		
+		/* 吸顶搜索框单独优化 */
+		.search-box { 
+			position: sticky; top: 10px; z-index: 100; background: #fff; padding: 12px; border-radius: 12px; 
+			box-shadow: 0 4px 12px rgba(0,0,0,0.08); margin-bottom: 20px; will-change: transform;
+			-webkit-transform: translateZ(0); transform: translateZ(0);
+		}
+		/* 搜索框固定在底部（导航栏上方）的模式 */
+		.search-box.search-box-bottom {
+			position: fixed; top: auto; left: 15px; right: 15px;
+			bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+			margin-bottom: 0;
+		}
+		.search-pos-toggle { display: none; } /* 已改为输入框内嵌按钮，此样式保留兼容旧DOM，不再使用 */
+		.pos-toggle-btn {
+			background: #ecf0f1; color: #3498db; border: none; border-radius: 50%;
+			width: 36px; height: 36px; font-size: 16px; cursor: pointer; padding: 0; flex-shrink: 0;
+			display: flex; align-items: center; justify-content: center;
+		}
+
+		/* 通用胶囊按钮行：排序、区域筛选等复用 */
+		.pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 15px; }
+		.pill-row button { border: none; border-radius: 14px; padding: 6px 12px; font-size: 12px; cursor: pointer; background: #ecf0f1; color: #7f8c8d; }
+		.pill-row button.active { background: #3498db; color: #fff; }
+		
+
+		input[type="text"], input[type="date"], select, textarea { width: 100%; padding: 12px; font-size: 16px; border: 2px solid #e0e6ed; border-radius: 8px; outline: none; background: #fff;}
+		input[type="text"]:focus, input[type="date"]:focus, select:focus, textarea:focus { border-color: #3498db; }
+		.stats { text-align: center; color: #7f8c8d; font-size: 14px; margin-bottom: 15px; }
+		.empty-state { text-align: center; color: #95a5a6; padding: 40px 20px; font-size: 16px; }
+		
+		.view-section { display: none; }
+		.form-group { margin-bottom: 15px; }
+		.form-group label { display: block; margin-bottom: 5px; font-weight: bold; color: #555; font-size: 14px; }
+		.btn { padding: 12px 20px; border: none; border-radius: 8px; font-size: 16px; cursor: pointer; color: white; width: 100%; margin-bottom: 10px; font-weight: bold;}
+		.btn-success { background: #2ecc71; }
+		.btn-danger { background: #e74c3c; padding: 6px 12px; font-size: 13px; width: auto; }
+		.btn-primary { background: #3498db; padding: 6px 12px; font-size: 13px; width: auto; }
+		.btn-warning { background: #f39c12; }
+		.btn-info { background: #1abc9c; }
+		.btn-secondary { background: #95a5a6; }
+		
+		.manage-list { background: #fff; border-radius: 10px; padding: 10px; max-height: 400px; overflow-y: auto; margin-bottom: 20px; -webkit-overflow-scrolling: touch; -webkit-transform: translateZ(0); transform: translateZ(0); will-change: transform; }
+		
+		/* 列表项样式优化 */
+		.manage-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 10px; border-bottom: 1px solid #eee; font-size: 14px; }
+		.manage-item:last-child { border-bottom: none; }
+		.manage-item-info { flex: 1; font-weight: 500; color: #333; }
+		.manage-item-actions { display: flex; gap: 8px; }
+
+		.bottom-nav {
+			position: fixed; bottom: 0; left: 0; right: 0;
+			background: #fff; box-shadow: 0 -2px 10px rgba(0,0,0,0.1);
+			display: flex; justify-content: space-around; z-index: 200;
+			padding: 8px 6px 8px 6px;
+			padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+			box-sizing: content-box;
+		}
+		body.keyboard-open .bottom-nav { display: none; }
+		.nav-btn { padding: 8px 10px; border-radius: 16px; border: none; font-size: 13px; font-weight: bold; transition: all 0.2s ease; white-space: nowrap; }
+		.nav-btn.active { background: #3498db; color: white; }
+		.nav-btn.inactive { background: #ecf0f1; color: #7f8c8d; }
+		
+		.code-box { width: 100%; height: 120px; padding: 10px; border: 2px solid #e0e6ed; border-radius: 8px; font-family: monospace; font-size: 14px; margin-bottom: 10px; resize: vertical;}
+		.tip { text-align: center; font-size: 12px; color: #155724; margin-top: 20px; padding: 10px; line-height: 1.5; background: #d4edda; border-radius: 8px;}
+		#zipFileInput { display: none; }
+
+		.memo-card { background: #fff; border-radius: 10px; padding: 15px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border-left: 5px solid #f39c12; }
+		.memo-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; }
+		.memo-title { font-weight: bold; font-size: 16px; color: #2c3e50; }
+		.memo-content { font-size: 14px; color: #555; line-height: 1.6; white-space: pre-wrap; word-break: break-all;}
+		.memo-section-label { font-size: 12px; font-weight: bold; color: #7f8c8d; margin: 8px 0 4px; }
+		.memo-thumb-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+		.memo-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; cursor: pointer; border: 1px solid #eee; }
+		.memo-thumb:hover { opacity: 0.85; }
+
+		/* 弹窗内多图上传网格 */
+		.thumb-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+		.thumb-item { position: relative; width: 70px; height: 70px; }
+		.thumb-item img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; cursor: pointer; border: 1px solid #e0e6ed; }
+		.thumb-remove { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; background: #e74c3c; color: #fff; border: none; font-size: 12px; cursor: pointer; line-height: 1; }
+		.upload-btn { display: inline-block; background: #ecf0f1; color: #2c3e50; padding: 10px 16px; border-radius: 8px; font-size: 14px; cursor: pointer; text-align: center; font-weight: bold; }
+		
+		.modal-overlay {
+			position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+			background: rgba(0,0,0,0.5); z-index: 1000;
+			display: none; justify-content: center; align-items: flex-end;
+		}
+		.modal-overlay.show { display: flex; }
+		.modal-content {
+			background: #fff; width: 100%; max-width: 600px;
+			border-radius: 20px 20px 0 0; padding: 20px;
+			max-height: 85vh; overflow-y: auto;
+		}
+		.modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+		.modal-title { font-size: 18px; font-weight: bold; color: #2c3e50; }
+		.modal-close { background: none; border: none; font-size: 24px; color: #95a5a6; cursor: pointer; }
+
+		.search-wrapper { position: relative; width: 100%; }
+		#searchInput, #memoSearchInput { padding-right: 40px; }
+		.clear-btn {
+			position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+			background: #95a5a6; color: white; border: none; border-radius: 50%;
+			width: 24px; height: 24px; font-size: 14px; cursor: pointer;
+			display: none; align-items: center; justify-content: center; padding: 0; line-height: 1;
+		}
+
+		.collapse-panel { background: #fff; border-radius: 10px; margin-bottom: 15px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); overflow: hidden; }
+		.collapse-header {
+			display: flex; justify-content: space-between; align-items: center;
+			padding: 15px; cursor: pointer; background: #fff; border-bottom: 1px solid transparent;
+		}
+		.collapse-header.active { border-bottom: 1px solid #eee; background: #f8f9fa; }
+		.collapse-header h3 { font-size: 16px; color: #2c3e50; margin: 0; }
+		.collapse-btn {
+			background: #3498db; color: white; border: none; border-radius: 50%;
+			width: 28px; height: 28px; font-size: 18px; font-weight: bold;
+			display: flex; align-items: center; justify-content: center; cursor: pointer;
+		}
+		.collapse-btn.minus { background: #e74c3c; }
+		.collapse-content { padding: 15px; display: none; }
+		.collapse-content.show { display: block; }
+
+		.image-preview-modal {
+			position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+			background: rgba(0,0,0,0.9); z-index: 2000;
+			display: none; justify-content: center; align-items: center;
+		}
+		.image-preview-modal.show { display: flex; }
+		.image-preview-modal img { max-width: 95%; max-height: 95%; object-fit: contain; border-radius: 8px; }
+		.image-preview-close {
+			position: absolute; top: 20px; right: 20px;
+			background: rgba(255,255,255,0.2); color: white;
+			border: none; border-radius: 50%; width: 40px; height: 40px;
+			font-size: 24px; cursor: pointer; display: flex;
+			align-items: center; justify-content: center;
+		}
+		.image-preview-nav {
+			position: absolute; top: 50%; transform: translateY(-50%);
+			background: rgba(255,255,255,0.2); color: white; border: none; border-radius: 50%;
+			width: 44px; height: 44px; font-size: 26px; cursor: pointer;
+			display: none; align-items: center; justify-content: center;
+		}
+		.image-preview-prev { left: 12px; }
+		.image-preview-next { right: 12px; }
+		.image-preview-counter {
+			position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+			color: #fff; font-size: 13px; background: rgba(255,255,255,0.2);
+			padding: 4px 14px; border-radius: 12px; display: none;
+		}
+
+		/* 悬浮操作按钮（备忘/物流/日记页右下角） */
+		.fab-container { position: fixed; right: 20px; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 12px; z-index: 150; align-items: flex-end; }
+		.fab { width: 52px; height: 52px; border-radius: 50%; background: #2ecc71; color: #fff; border: none; font-size: 22px; box-shadow: 0 4px 10px rgba(0,0,0,0.25); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+		.fab-secondary { background: #3498db; }
+
+		/* 物流页：纯 CSS 手写的离线地图，不依赖任何网络请求/外部数据。
+		   用切面多边形拼出7大区，深色科技底 + 霓虹描边，点击区域筛选该区域内的物流公司。 */
+		.region-map {
+			display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(3, 84px);
+			gap: 5px; margin-bottom: 20px; padding: 16px;
+			background: radial-gradient(circle at 30% 20%, #16213e 0%, #0b0f24 70%);
+			border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.35), inset 0 0 40px rgba(80,150,255,0.06);
+			grid-template-areas:
+				"xibei huabei huabei dongbei"
+				"xibei huazhong huadong huadong"
+				"xinan xinan huanan huanan";
+		}
+		.region-tile {
+			position: relative; display: flex; align-items: center; justify-content: center;
+			cursor: pointer; font-weight: bold; font-size: 15px; letter-spacing: 2px; color: #eafdff;
+			background: linear-gradient(150deg, var(--tc1), var(--tc2));
+			clip-path: polygon(6% 0%, 100% 0%, 94% 100%, 0% 100%);
+			text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+			transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
+			filter: brightness(0.92);
+		}
+		.region-tile::before {
+			content: ''; position: absolute; inset: 0; clip-path: inherit;
+			background: linear-gradient(180deg, rgba(255,255,255,0.22), rgba(255,255,255,0) 55%);
+			pointer-events: none;
+		}
+		.region-tile:active { transform: scale(0.97); }
+		.region-tile.active {
+			filter: brightness(1.15);
+			box-shadow: 0 0 0 2px var(--tglow), 0 0 18px 3px var(--tglow);
+			transform: scale(1.035);
+			z-index: 2;
+		}
+		.region-tile .region-badge {
+			position: absolute; top: 6px; right: 10%; background: #ff3d68; color: #fff;
+			border-radius: 10px; font-size: 11px; padding: 1px 7px; min-width: 16px; text-align: center;
+			box-shadow: 0 0 8px rgba(255,61,104,0.75); z-index: 1;
+		}
+		.region-tile[data-region="西北"] { grid-area: xibei; --tc1:#8b6cf0; --tc2:#4c2a92; --tglow:#b79bff; }
+		.region-tile[data-region="华北"] { grid-area: huabei; --tc1:#25c081; --tc2:#0e7350; --tglow:#5cf0b6; }
+		.region-tile[data-region="东北"] { grid-area: dongbei; --tc1:#3d95f0; --tc2:#1a4f96; --tglow:#7ec2ff; }
+		.region-tile[data-region="华中"] { grid-area: huazhong; --tc1:#f0973d; --tc2:#a3591a; --tglow:#ffc27e; }
+		.region-tile[data-region="华东"] { grid-area: huadong; --tc1:#f2c53d; --tc2:#a3811a; --tglow:#ffe27e; }
+		.region-tile[data-region="西南"] { grid-area: xinan; --tc1:#1fc4b0; --tc2:#0d7a6d; --tglow:#5cede0; }
+		.region-tile[data-region="华南"] { grid-area: huanan; --tc1:#ef4d90; --tc2:#a02760; --tglow:#ff8cbe; }
+
+		/* 日记时间轴 */
+		.timeline-day { margin-bottom: 22px; }
+		.timeline-date-label { font-weight: bold; color: #2c3e50; margin-bottom: 10px; font-size: 15px; }
+		.timeline-item { display: flex; gap: 10px; margin-bottom: 12px; }
+		.timeline-dot { width: 10px; height: 10px; border-radius: 50%; background: #3498db; margin-top: 8px; flex-shrink: 0; }
+		.timeline-content { flex: 1; background: #fff; border-radius: 10px; padding: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+	</style>
+</head>
+<body>
+	<div class="container">
+		<h1>📦 仓库管理系统</h1>
+		
+		<!-- 1. 查询视图 (默认显示) -->
+		<div id="searchView" class="view-section" style="display: block;">
+			<div class="search-box" id="searchBox">
+				<div style="display: flex; align-items: center; gap: 8px;">
+					<button class="pos-toggle-btn" id="posToggleBtn" onclick="toggleSearchPosition()" title="切换搜索框位置">📌</button>
+					<div class="search-wrapper" style="flex: 1; width: auto;">
+						<input type="text" id="searchInput" placeholder="输入款号，支持多款号用 / 或空格分隔" oninput="searchData()" onfocus="handleSearchInputFocus()" onblur="handleSearchInputBlur()">
+						<button class="clear-btn" id="clearBtn" onclick="clearSearch()">✕</button>
+					</div>
+				</div>
+			</div>
+			<div class="stats">共收录 <span id="totalCount">0</span> 条库存记录</div>
+			<div id="results">
+				<div class="empty-state">请输入款号开始查询<br>支持多款号查询，用 / 或空格分隔</div>
+			</div>
+		</div>
+
+		<!-- 2. 数据管理视图 (折叠面板) -->
+		<div id="manageView" class="view-section">
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-add', 'btn-add')">
+					<h3>➕ 添加新记录</h3>
+					<button id="btn-add" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-add" class="collapse-content">
+					<div class="form-group">
+						<label>货架号 (选择仓库并选择编号)</label>
+						<div style="display: flex; gap: 10px;">
+							<select id="addWarehouse" style="flex: 1;" onchange="handleAddWarehouseChange()">
+								<option value="A">A仓</option>
+								<option value="B">B仓</option>
+								<option value="C" selected>C仓</option>
+								<option value="OTHER">其它</option>
+							</select>
+							<div id="addShelfCascade" style="flex: 2; display: flex; gap: 6px; align-items: center;">
+								<select id="addShelfGroup" style="flex: 1;"></select>
+								<span style="color: #95a5a6;">-</span>
+								<select id="addShelfPos" style="flex: 1;"></select>
+							</div>
+							<input type="text" id="addShelfNum" placeholder="如 1-1" style="flex: 2; display: none;">
+						</div>
+						<input type="text" id="addWarehouseOther" placeholder="自定义仓库代码，如 D" style="display: none; margin-top: 8px;">
+					</div>
+					<div class="form-group"><label>款号 (如 26-107)</label><input type="text" id="addStyle" placeholder="26-107"></div>
+					<div class="form-group"><label>颜色/备注 (如 灰绿)</label><input type="text" id="addColor" placeholder="灰绿"></div>
+					<button class="btn btn-success" onclick="addItem()">确认添加</button>
+				</div>
+			</div>
+
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-batch', 'btn-batch')">
+					<h3>📦 批量入库 (精准去重)</h3>
+					<button id="btn-batch" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-batch" class="collapse-content">
+					<div class="form-group">
+						<label>按行输入，格式：货架/款号/颜色</label>
+						<textarea id="batchInput" class="code-box" placeholder="B1-1/27-110/黑色&#10;B1-1/27-111/白色"></textarea>
+						<button class="btn btn-info" onclick="batchAddItems()">批量添加</button>
+					</div>
+				</div>
+			</div>
+
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-move', 'btn-move')">
+					<h3>🚚 快速入库/改架 (粘贴消息自动识别)</h3>
+					<button id="btn-move" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-move" class="collapse-content">
+					<div class="form-group">
+						<label>粘贴消息，一行一条，自动识别款号/颜色/货架，并自动判断新入库还是移库</label>
+						<div class="tip" style="text-align:left;background:#e8f4fd;color:#2874a6;margin-bottom:10px;">💡 消息里带"移"/"移到"/"搬"等字 → 判定为【移库】，会去已有库存里找这条记录改货架；<br>不带这些字（比如只写"入"/"到"）→ 判定为【新入库】，货架上没有就直接新建一条。</div>
+						<textarea id="moveInput" class="code-box" style="height:100px;" placeholder="26-518黑色移到B2-4架子（移库）&#10;58607咖色入A1-12架子（新入库）"></textarea>
+						<button class="btn btn-info" onclick="parseMoveMessages()">🔍 解析预览</button>
+					</div>
+					<div id="moveResultContainer"></div>
+				</div>
+			</div>
+
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-list', 'btn-list')">
+					<h3>📋 数据列表 (可搜索/编辑/删除)</h3>
+					<button id="btn-list" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-list" class="collapse-content">
+					<input type="text" id="manageSearchInput" placeholder="输入货架、款号或颜色快速查找..." oninput="renderManageList()" style="margin-bottom: 10px;">
+					<div class="manage-list" id="manageList"></div>
+				</div>
+			</div>
+
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-history', 'btn-history')">
+					<h3>🕘 操作日志 (可回滚撤销)</h3>
+					<button id="btn-history" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-history" class="collapse-content">
+					<div class="tip" style="background:#fff3cd;color:#856404;">⏪ 每次库存增删改（含批量入库/快速改架/导入/清空）都会自动记一条日志。点"回滚到此之前"，会恢复到该操作发生前的状态（相当于撤销这条及之后的所有操作）。<br>"清空所有数据"这类同时影响备忘/物流/日记的操作，回滚时也会一并恢复。<br>备忘、物流公司、工作日记的日常增删改不计入此日志（数据仍会持久保存，只是暂不支持单独撤销）。<br>最多保留最近 50 条记录，超出自动清理最旧的。</div>
+					<br>
+					<button class="btn btn-secondary" onclick="clearHistoryLog()">🧹 清空日志（不影响库存数据）</button>
+					<div class="manage-list" id="historyList" style="margin-top:10px;"></div>
+				</div>
+			</div>
+
+			<div class="collapse-panel">
+				<div class="collapse-header" onclick="togglePanel('panel-backup', 'btn-backup')">
+					<h3>💾 数据库备份与恢复</h3>
+					<button id="btn-backup" class="collapse-btn">+</button>
+				</div>
+				<div id="panel-backup" class="collapse-content">
+					<div class="tip">📦 导出的ZIP包含：库存数据、装包备忘（含图片）、物流公司信息、工作日记（含照片）、操作日志，是完整的系统数据备份<br>📍 数据保存在手机本地，卸载APP会丢失，请定期备份！</div>
+					<br>
+					<button class="btn btn-warning" onclick="exportAllDataZIP()">📦 导出完整数据库 (分享)</button>
+					<button class="btn btn-info" onclick="document.getElementById('zipFileInput').click()">📂 导入数据库 (ZIP)</button>
+					<input type="file" id="zipFileInput" accept=".zip" onchange="importZIP(event)">
+					<button class="btn btn-danger" style="width:100%; margin-top:10px;" onclick="resetData()">⚠️ 清空所有数据（恢复全新系统）</button>
+				</div>
+			</div>
+		</div>
+
+		<!-- 3. 装包备忘视图 -->
+		<div id="memoView" class="view-section">
+			<div id="memoSearchBar" style="display:none; margin-bottom: 15px;">
+				<div class="search-wrapper">
+					<input type="text" id="memoSearchInput" placeholder="🔍 搜索客户名称/物流/备注..." oninput="renderMemoList()">
+					<button class="clear-btn" id="clearMemoBtn" onclick="clearMemoSearch()">✕</button>
+				</div>
+			</div>
+			<div class="pill-row">
+				<span style="font-size:12px;color:#95a5a6;">排序：</span>
+				<button id="memoSort_createdAt" data-label="创建时间" onclick="changeMemoSort('createdAt')">创建时间</button>
+				<button id="memoSort_updatedAt" data-label="修改时间" onclick="changeMemoSort('updatedAt')">修改时间</button>
+				<button id="memoSort_name" data-label="客户名称" onclick="changeMemoSort('name')">客户名称</button>
+			</div>
+			<div id="memoListContainer"></div>
+			<div class="fab-container">
+				<button class="fab fab-secondary" onclick="toggleMemoSearchBar()">🔍</button>
+				<button class="fab" onclick="openMemoModal()">➕</button>
+			</div>
+		</div>
+
+		<!-- 4. 物流地图视图 -->
+		<div id="logisticsView" class="view-section">
+			<h3 style="margin-bottom:12px;color:#2c3e50;">🗺️ 点击区域查看对接的物流公司</h3>
+			<div class="region-map" id="regionMap"></div>
+			<div id="logisticsListContainer"></div>
+			<div class="fab-container">
+				<button class="fab" onclick="openLogisticsModal()">➕</button>
+			</div>
+		</div>
+
+		<!-- 5. 工作日记视图 -->
+		<div id="journalView" class="view-section">
+			<h3 style="margin-bottom:15px;color:#2c3e50;">📖 工作日记</h3>
+			<div id="journalTimeline"></div>
+			<div class="fab-container">
+				<button class="fab" onclick="openJournalModal()">➕</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- 通用编辑/添加弹窗（库存） -->
+	<div class="modal-overlay" id="editModal">
+		<div class="modal-content">
+			<div class="modal-header">
+				<div class="modal-title" id="editModalTitle">编辑记录</div>
+				<button class="modal-close" onclick="closeEditModal()">✕</button>
+			</div>
+			<div class="form-group">
+				<label>货架号</label>
+				<div style="display: flex; gap: 10px;">
+					<select id="editWarehouse" style="flex: 1;">
+						<option value="A">A仓</option>
+						<option value="B">B仓</option>
+						<option value="C">C仓</option>
+					</select>
+					<input type="text" id="editShelfNum" placeholder="如 1-1" style="flex: 2;">
+				</div>
+			</div>
+			<div class="form-group"><label>款号</label><input type="text" id="editStyle"></div>
+			<div class="form-group"><label>颜色/备注</label><input type="text" id="editColor"></div>
+			<button class="btn btn-success" id="editSubmitBtn" onclick="saveEditItem()">确认保存</button>
+			<button class="btn btn-secondary" onclick="closeEditModal()">取消</button>
+		</div>
+	</div>
+
+	<!-- 备忘弹窗 -->
+	<div class="modal-overlay" id="memoModal">
+		<div class="modal-content">
+			<div class="modal-header">
+				<div class="modal-title" id="modalTitle">添加备忘</div>
+				<button class="modal-close" onclick="closeMemoModal()">✕</button>
+			</div>
+			<div class="form-group"><label>客户名称</label><input type="text" id="memoName" placeholder="如：杭州男装"></div>
+
+			<div class="form-group">
+				<label>🏷 吊牌 / 洗水唛 / 主唛</label>
+				<textarea id="memoTagText" class="code-box" style="height: 70px;" placeholder="文字信息，如尺码、成分、货号..."></textarea>
+				<div class="thumb-grid" id="tagImagesGrid"></div>
+				<label class="upload-btn">➕ 添加图片
+					<input type="file" accept="image/*" multiple onchange="addImagesToArray(event, 'tag')" style="display:none;">
+				</label>
+			</div>
+
+			<div class="form-group"><label>🚚 物流信息</label><textarea id="memoLogistics" class="code-box" style="height: 80px;" placeholder="请输入物流信息..."></textarea></div>
+
+			<div class="form-group">
+				<label>📝 备注</label>
+				<textarea id="memoRemark" class="code-box" style="height: 100px;" placeholder="备注文字内容..."></textarea>
+				<div class="thumb-grid" id="remarkImagesGrid"></div>
+				<label class="upload-btn">➕ 添加备注图片
+					<input type="file" accept="image/*" multiple onchange="addImagesToArray(event, 'remark')" style="display:none;">
+				</label>
+			</div>
+
+			<button class="btn btn-success" id="memoSubmitBtn" onclick="saveMemo()">确认保存</button>
+			<button class="btn btn-secondary" onclick="closeMemoModal()">取消</button>
+		</div>
+	</div>
+
+	<!-- 物流公司弹窗 -->
+	<div class="modal-overlay" id="logisticsModal">
+		<div class="modal-content">
+			<div class="modal-header">
+				<div class="modal-title" id="logisticsModalTitle">添加物流公司</div>
+				<button class="modal-close" onclick="closeLogisticsModal()">✕</button>
+			</div>
+			<div class="form-group"><label>物流公司名称</label><input type="text" id="logisticsCompany" placeholder="如：双博物流"></div>
+			<div class="form-group">
+				<label>覆盖省份（可多选）</label>
+				<div id="logisticsProvincePicker"></div>
+			</div>
+			<div class="form-group"><label>收货时间</label><input type="text" id="logisticsPickupTime" placeholder="如：19:00左右"></div>
+			<div class="form-group"><label>备注</label><textarea id="logisticsNote" class="code-box" style="height:80px;" placeholder="如：与万盛达是一家，一起收货"></textarea></div>
+			<button class="btn btn-success" id="logisticsSubmitBtn" onclick="saveLogistics()">确认保存</button>
+			<button class="btn btn-secondary" onclick="closeLogisticsModal()">取消</button>
+		</div>
+	</div>
+
+	<!-- 日记弹窗 -->
+	<div class="modal-overlay" id="journalModal">
+		<div class="modal-content">
+			<div class="modal-header">
+				<div class="modal-title" id="journalModalTitle">记一笔</div>
+				<button class="modal-close" onclick="closeJournalModal()">✕</button>
+			</div>
+			<div class="form-group"><label>日期</label><input type="date" id="journalDate"></div>
+			<div class="form-group"><label>文字记录</label><textarea id="journalText" class="code-box" style="height:100px;" placeholder="今天干了什么..."></textarea></div>
+			<div class="form-group">
+				<label>照片</label>
+				<div class="thumb-grid" id="journalImagesGrid"></div>
+				<label class="upload-btn">➕ 添加照片
+					<input type="file" accept="image/*" multiple onchange="addImagesToArray(event, 'journal')" style="display:none;">
+				</label>
+			</div>
+			<button class="btn btn-success" id="journalSubmitBtn" onclick="saveJournal()">确认保存</button>
+			<button class="btn btn-secondary" onclick="closeJournalModal()">取消</button>
+		</div>
+	</div>
+
+	<!-- 图片预览模态框 -->
+	<div class="image-preview-modal" id="imagePreviewModal" onclick="closeImagePreview()">
+		<button class="image-preview-close">✕</button>
+		<button class="image-preview-nav image-preview-prev" id="previewPrevBtn" onclick="prevPreviewImage(event)">‹</button>
+		<img id="previewImage" src="" alt="预览图片">
+		<button class="image-preview-nav image-preview-next" id="previewNextBtn" onclick="nextPreviewImage(event)">›</button>
+		<div class="image-preview-counter" id="previewCounter"></div>
+	</div>
+
+	<div class="bottom-nav">
+		<button class="nav-btn active" id="btnSearch" onclick="switchView('search')">🔍查询</button>
+		<button class="nav-btn inactive" id="btnMemo" onclick="switchView('memo')">📝备忘</button>
+		<button class="nav-btn inactive" id="btnJournal" onclick="switchView('journal')">📖日记</button>
+		<button class="nav-btn inactive" id="btnLogistics" onclick="switchView('logistics')">🚚物流</button>
+		<button class="nav-btn inactive" id="btnManage" onclick="switchView('manage')">⚙️管理</button>
+	</div>
+
+	<script>
+		// ================= 库存数据部分 =================
+		const defaultData = []; // 全新系统，不再内置示例数据
+
+		const STORAGE_KEY = 'warehouse_apk_data_v1';
+		const MEMO_KEY = 'warehouse_memo_data_v1';
+		const LOGISTICS_KEY = 'warehouse_logistics_data_v1';
+		const JOURNAL_KEY = 'warehouse_journal_data_v1';
+		const HISTORY_KEY = 'warehouse_history_log_v1';
+		const HISTORY_MAX = 50; // 最多保留最近50条操作记录，避免占用过多本地存储
+
+		let inventoryData = [];
+		let memoData = [];
+		let logisticsData = [];
+		let journalData = [];
+		let historyLog = []; // 操作日志，最新的在最前面
+
+		let editingMemoId = null;
+		let editingLogisticsId = null;
+		let editingJournalId = null;
+		let editingIndex = null; // 用于记录当前正在编辑的库存数据索引
+
+		// 弹窗内暂存的多图数组（保存时才写回对应记录）
+		let currentTagImages = [];
+		let currentRemarkImages = [];
+		let currentJournalImages = [];
+		let currentLogisticsProvinces = [];
+
+		let memoSortField = 'createdAt';
+		let memoSortDir = 'desc';
+		let selectedRegion = null;
+
+		// 大区 -> 省份/直辖市/自治区，用于物流页地图按区域展示，同时支持精确到省份的覆盖范围
+		const REGION_PROVINCES = {
+			'华北': ['北京', '天津', '河北', '山西', '内蒙古'],
+			'东北': ['辽宁', '吉林', '黑龙江'],
+			'华东': ['上海', '江苏', '浙江', '安徽', '福建', '江西', '山东'],
+			'华中': ['河南', '湖北', '湖南'],
+			'华南': ['广东', '广西', '海南'],
+			'西南': ['重庆', '四川', '贵州', '云南', '西藏'],
+			'西北': ['陕西', '甘肃', '青海', '宁夏', '新疆']
+		};
+		const LOGISTICS_REGIONS = Object.keys(REGION_PROVINCES);
+		
+		let currentSort = 'shelf'; 
+		let sortDirection = 'asc'; 
+		let lastSearchResult = []; 
+
+		// 旧版备忘数据 {id,name,info,image} 迁移为新版 {id,name,tagText,tagImages,logistics,remark,remarkImages,createdAt,updatedAt}
+		function migrateMemoData(raw) {
+			return (raw || []).map(m => {
+				if (m.tagImages !== undefined) {
+					const fallback = new Date(m.id || Date.now()).toISOString();
+					return {
+						id: m.id, name: m.name || '', tagText: m.tagText || '', tagImages: m.tagImages || [],
+						logistics: m.logistics || '', remark: m.remark || '', remarkImages: m.remarkImages || [],
+						createdAt: m.createdAt || fallback,
+						updatedAt: m.updatedAt || m.createdAt || fallback
+					};
+				}
+				const created = new Date(m.id || Date.now()).toISOString();
+				return {
+					id: m.id || (Date.now() + Math.random()),
+					name: m.name || '', tagText: '', tagImages: [], logistics: '',
+					remark: m.info || '', remarkImages: m.image ? [m.image] : [],
+					createdAt: created, updatedAt: created
+				};
+			});
+		}
+
+		// 旧版物流数据用的是大区(regions: ['华北',...])，迁移为省份级别(provinces)：
+		// 把旧的大区标签展开成该大区下的全部省份，作为合理的默认值（用户后续可以自己精确调整）
+		function migrateLogisticsData(raw) {
+			return (raw || []).map(item => {
+				if (item.provinces !== undefined) return item;
+				const provinces = (item.regions || []).flatMap(r => REGION_PROVINCES[r] || []);
+				const { regions, ...rest } = item;
+				return { ...rest, provinces };
+			});
+		}
+
+		function loadLocalData() {
+			const savedData = localStorage.getItem(STORAGE_KEY);
+			if (savedData) { try { inventoryData = JSON.parse(savedData); } catch (e) { inventoryData = defaultData; } } 
+			else { inventoryData = defaultData; saveLocalData(); }
+			
+			const savedMemo = localStorage.getItem(MEMO_KEY);
+			if (savedMemo) { try { memoData = migrateMemoData(JSON.parse(savedMemo)); } catch (e) { memoData = []; } }
+
+			const savedLogistics = localStorage.getItem(LOGISTICS_KEY);
+			if (savedLogistics) { try { logisticsData = migrateLogisticsData(JSON.parse(savedLogistics)); } catch (e) { logisticsData = []; } }
+
+			const savedJournal = localStorage.getItem(JOURNAL_KEY);
+			if (savedJournal) { try { journalData = JSON.parse(savedJournal); } catch (e) { journalData = []; } }
+
+			const savedHistory = localStorage.getItem(HISTORY_KEY);
+			if (savedHistory) { try { historyLog = JSON.parse(savedHistory); } catch (e) { historyLog = []; } }
+		}
+
+		function saveLocalData() { localStorage.setItem(STORAGE_KEY, JSON.stringify(inventoryData)); }
+		function saveMemoData() { localStorage.setItem(MEMO_KEY, JSON.stringify(memoData)); }
+		function saveLogisticsData() { localStorage.setItem(LOGISTICS_KEY, JSON.stringify(logisticsData)); }
+		function saveJournalData() { localStorage.setItem(JOURNAL_KEY, JSON.stringify(journalData)); }
+		function saveHistoryLog() { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog)); }
+
+		// 在每次增/删/改库存数据之前调用：记录变更前的完整快照，方便回滚
+		// snapshotBeforeStr 必须是执行修改【之前】就 JSON.stringify 好的字符串
+		// extra 可选：{ memo, logistics, journal } 三个可选的 JSON 字符串快照（目前只有"清空所有数据"和"回滚"会用到）
+		function pushHistoryEntry(action, description, snapshotBeforeStr, extra = null) {
+			historyLog.unshift({
+				id: Date.now() + Math.random(),
+				time: new Date().toISOString(),
+				action,
+				description,
+				snapshot: snapshotBeforeStr,
+				extra
+			});
+			if (historyLog.length > HISTORY_MAX) historyLog = historyLog.slice(0, HISTORY_MAX);
+			saveHistoryLog();
+		}
+
+		// ================= 搜索框位置（顶部/底部）=================
+		const SEARCH_POS_KEY = 'warehouse_search_pos_v1';
+
+		function setSearchPosition(pos) {
+			const box = document.getElementById('searchBox');
+			const results = document.getElementById('results');
+			const btn = document.getElementById('posToggleBtn');
+			if (!box) return;
+
+			if (pos === 'bottom') {
+				box.classList.add('search-box-bottom');
+				if (results) results.style.paddingBottom = '90px';
+				if (btn) { btn.innerText = '📍'; btn.title = '当前：固定在底部（点击切换到顶部）'; }
+			} else {
+				pos = 'top';
+				box.classList.remove('search-box-bottom');
+				if (results) results.style.paddingBottom = '';
+				if (btn) { btn.innerText = '📌'; btn.title = '当前：吸顶（点击切换到底部）'; }
+			}
+			localStorage.setItem(SEARCH_POS_KEY, pos);
+		}
+
+		function toggleSearchPosition() {
+			const current = localStorage.getItem(SEARCH_POS_KEY) || 'top';
+			setSearchPosition(current === 'top' ? 'bottom' : 'top');
+		}
+
+		function initSearchPosition() {
+			const saved = localStorage.getItem(SEARCH_POS_KEY) || 'top';
+			setSearchPosition(saved);
+		}
+
+		// ================= 底部安全区适配 =================
+		// 之前这里用JS动态计算过一套"视口偏移量"，结果越改越复杂，反而经常和下面这行
+		// 标准的 CSS env(safe-area-inset-bottom) 打架，叠加出多余空白。
+		// 现在直接删掉，只用最朴素、最标准的 env(safe-area-inset-bottom) 处理安全区，
+		// 不再用JS掺和，减少出错的地方。
+
+		// iOS Safari 有个怪癖：当输入框本身处在 position:fixed 容器里（比如底部搜索框），
+		// 键盘弹起时系统仍会尝试"把输入框滚动到可视区域"，但输入框其实一直是可见的（因为是fixed的），
+		// 这个多余的滚动会让页面顶部内容被滚出屏幕外，留下一片空白。这里在任何输入框获得焦点后，
+		// 强制把页面滚回顶部，纠正这个多余的滚动。（searchInput 有自己专门的处理，这里排除掉）
+		document.addEventListener('focusin', (e) => {
+			if (e.target && e.target.id !== 'searchInput' && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+				setTimeout(() => { window.scrollTo(0, 0); }, 100);
+			}
+		});
+
+		// ================= 查询搜索框：键盘弹起时贴在键盘正上方（仿高德地图搜索交互）=================
+		// 思路：不去猜测键盘高度，而是直接用 visualViewport 实时报告的"可视区域高度"来定位，
+		// 这样无论键盘多高、哪种输入法、哪种设备，搜索框都能精确贴住键盘顶部。
+		function repositionSearchBoxForKeyboard() {
+			const box = document.getElementById('searchBox');
+			if (!box || !box.classList.contains('search-box-bottom')) return; // 只有"底部模式"才需要这样处理
+			if (!window.visualViewport) return;
+			const vv = window.visualViewport;
+			box.style.position = 'fixed';
+			box.style.left = '15px';
+			box.style.right = '15px';
+			box.style.bottom = 'auto';
+			box.style.top = (vv.height + vv.offsetTop - box.offsetHeight - 10) + 'px';
+		}
+
+		function handleSearchInputFocus() {
+			document.body.classList.add('keyboard-open'); // 键盘弹起时先把底部导航栏藏起来，腾出空间
+			repositionSearchBoxForKeyboard();
+			if (window.visualViewport) window.visualViewport.addEventListener('resize', repositionSearchBoxForKeyboard);
+		}
+
+		function handleSearchInputBlur() {
+			document.body.classList.remove('keyboard-open');
+			const box = document.getElementById('searchBox');
+			if (box) { box.style.position = ''; box.style.top = ''; box.style.bottom = ''; box.style.left = ''; box.style.right = ''; }
+			if (window.visualViewport) window.visualViewport.removeEventListener('resize', repositionSearchBoxForKeyboard);
+		}
+
+		// 图片预览弹窗支持左右滑动切换（画廊模式下）
+		(function initPreviewSwipe() {
+			let touchStartX = 0;
+			const modal = document.getElementById('imagePreviewModal');
+			modal.addEventListener('touchstart', (e) => { touchStartX = e.changedTouches[0].screenX; });
+			modal.addEventListener('touchend', (e) => {
+				if (previewImages.length <= 1) return;
+				const dx = e.changedTouches[0].screenX - touchStartX;
+				if (Math.abs(dx) > 40) { dx < 0 ? nextPreviewImage() : prevPreviewImage(); }
+			});
+		})();
+
+		// ================= 视图与折叠面板 =================
+		let isSwitching = false;
+		function switchView(view) {
+			if (isSwitching) return; 
+			isSwitching = true;
+
+			document.querySelectorAll('.view-section').forEach(el => el.style.display = 'none');
+			document.getElementById(view + 'View').style.display = 'block';
+			
+			document.querySelectorAll('.nav-btn').forEach(btn => btn.className = 'nav-btn inactive');
+			document.getElementById('btn' + view.charAt(0).toUpperCase() + view.slice(1)).className = 'nav-btn active';
+
+			if (view === 'manage') { 
+				document.getElementById('manageSearchInput').value = ''; 
+				renderManageList(); 
+				renderHistoryList();
+				['panel-add', 'panel-batch', 'panel-move', 'panel-list', 'panel-history', 'panel-backup'].forEach(id => {
+					document.getElementById(id).classList.remove('show');
+					const btnId = 'btn-' + id.split('-')[1];
+					const btn = document.getElementById(btnId);
+					btn.innerText = '+';
+					btn.classList.remove('minus');
+					btn.parentElement.classList.remove('active');
+				});
+			}
+			if (view === 'memo') { renderMemoList(); }
+			if (view === 'logistics') { renderLogisticsMap(); renderLogisticsList(); }
+			if (view === 'journal') { renderJournalTimeline(); }
+			
+			requestAnimationFrame(() => { setTimeout(() => { isSwitching = false; }, 150); });
+		}
+
+		function togglePanel(panelId, btnId) {
+			const panel = document.getElementById(panelId);
+			const btn = document.getElementById(btnId);
+			const header = btn.parentElement;
+			
+			if (panel.classList.contains('show')) {
+				panel.classList.remove('show');
+				btn.innerText = '+';
+				btn.classList.remove('minus');
+				header.classList.remove('active');
+			} else {
+				panel.classList.add('show');
+				btn.innerText = '-';
+				btn.classList.add('minus');
+				header.classList.add('active');
+			}
+		}
+
+		// ================= 图片上传通用工具（备忘/日记多图复用）=================
+		function readAndCompressImage(file) {
+			return new Promise((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = (e) => {
+					const img = new Image();
+					img.onload = () => {
+						const canvas = document.createElement('canvas');
+						let width = img.width, height = img.height;
+						const maxSize = 1000;
+						if (width > height && width > maxSize) { height *= maxSize / width; width = maxSize; }
+						else if (height > maxSize) { width *= maxSize / height; height = maxSize; }
+						canvas.width = width; canvas.height = height;
+						canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+						resolve(canvas.toDataURL('image/jpeg', 0.8));
+					};
+					img.onerror = reject;
+					img.src = e.target.result;
+				};
+				reader.onerror = reject;
+				reader.readAsDataURL(file);
+			});
+		}
+
+		function getImageArrayByName(name) {
+			if (name === 'tag') return currentTagImages;
+			if (name === 'remark') return currentRemarkImages;
+			return currentJournalImages;
+		}
+
+		async function addImagesToArray(event, arrName) {
+			const files = Array.from(event.target.files || []);
+			const targetArr = getImageArrayByName(arrName);
+			for (const file of files) {
+				try { const dataUrl = await readAndCompressImage(file); targetArr.push(dataUrl); } catch (e) { /* 单张失败不影响其它图片 */ }
+			}
+			event.target.value = '';
+			renderThumbGrid(arrName);
+		}
+
+		function removeImageFromArray(arrName, idx) {
+			getImageArrayByName(arrName).splice(idx, 1);
+			renderThumbGrid(arrName);
+		}
+
+		function renderThumbGrid(arrName) {
+			const containerId = arrName === 'tag' ? 'tagImagesGrid' : (arrName === 'remark' ? 'remarkImagesGrid' : 'journalImagesGrid');
+			const container = document.getElementById(containerId);
+			if (!container) return;
+			const targetArr = getImageArrayByName(arrName);
+			container.innerHTML = targetArr.map((src, i) => `
+				<div class="thumb-item">
+					<img src="${src}" onclick="openGalleryPreviewTemp('${arrName}', ${i})">
+					<button type="button" class="thumb-remove" onclick="removeImageFromArray('${arrName}', ${i})">✕</button>
+				</div>`).join('');
+		}
+
+		// 弹窗编辑中（还未保存）的临时图片数组画廊预览
+		function openGalleryPreviewTemp(arrName, index) {
+			const images = getImageArrayByName(arrName);
+			openImagePreview(images[index], images, index);
+		}
+
+		// 已保存记录（备忘/日记）的图片画廊预览，通过 id 从数据里查找，避免把整个图片数组塞进内联 onclick
+		function openGalleryPreview(source, itemId, index) {
+			let images = [];
+			if (source === 'journal') {
+				const item = journalData.find(j => j.id === itemId);
+				images = item ? (item.images || []) : [];
+			} else if (source === 'memo-tag') {
+				const item = memoData.find(m => m.id === itemId);
+				images = item ? (item.tagImages || []) : [];
+			} else if (source === 'memo-remark') {
+				const item = memoData.find(m => m.id === itemId);
+				images = item ? (item.remarkImages || []) : [];
+			}
+			openImagePreview(images[index], images, index);
+		}
+
+		let previewImages = [];
+		let previewIndex = 0;
+
+		function openImagePreview(imageSrc, imagesArray, index) {
+			if (imagesArray && imagesArray.length > 0) {
+				previewImages = imagesArray;
+				previewIndex = index || 0;
+			} else {
+				previewImages = [imageSrc];
+				previewIndex = 0;
+			}
+			showPreviewImage();
+			document.getElementById('imagePreviewModal').classList.add('show');
+		}
+
+		function showPreviewImage() {
+			document.getElementById('previewImage').src = previewImages[previewIndex];
+			const showNav = previewImages.length > 1;
+			document.getElementById('previewPrevBtn').style.display = showNav ? 'flex' : 'none';
+			document.getElementById('previewNextBtn').style.display = showNav ? 'flex' : 'none';
+			const counter = document.getElementById('previewCounter');
+			counter.style.display = showNav ? 'block' : 'none';
+			counter.innerText = (previewIndex + 1) + ' / ' + previewImages.length;
+		}
+
+		function prevPreviewImage(event) {
+			if (event) event.stopPropagation();
+			previewIndex = (previewIndex - 1 + previewImages.length) % previewImages.length;
+			showPreviewImage();
+		}
+
+		function nextPreviewImage(event) {
+			if (event) event.stopPropagation();
+			previewIndex = (previewIndex + 1) % previewImages.length;
+			showPreviewImage();
+		}
+
+		function closeImagePreview() {
+			document.getElementById('imagePreviewModal').classList.remove('show');
+		}
+
+		// ================= 查询与排序功能 =================
+		function clearSearch() {
+			document.getElementById('searchInput').value = '';
+			searchData();
+			document.getElementById('clearBtn').style.display = 'none';
+		}
+
+		function changeSort(type) {
+			if (currentSort === type) {
+				sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+			} else {
+				currentSort = type;
+				sortDirection = 'asc'; 
+			}
+			updateSortUI();
+			renderSearchResults();
+		}
+
+		function updateSortUI() {
+			const arrowShelf = document.getElementById('arrow-shelf');
+			const arrowStyle = document.getElementById('arrow-style');
+			
+			arrowShelf.innerHTML = '⇅'; arrowShelf.style.color = 'rgba(255,255,255,0.5)';
+			arrowStyle.innerHTML = '⇅'; arrowStyle.style.color = 'rgba(255,255,255,0.5)';
+			
+			if (currentSort === 'shelf') {
+				arrowShelf.innerHTML = sortDirection === 'asc' ? '▲' : '▼';
+				arrowShelf.style.color = '#fff';
+			} else {
+				arrowStyle.innerHTML = sortDirection === 'asc' ? '▲' : '▼';
+				arrowStyle.style.color = '#fff';
+			}
+		}
+
+		function searchData() {
+			const inputVal = document.getElementById('searchInput').value.trim();
+			const clearBtn = document.getElementById('clearBtn');
+			const resultsDiv = document.getElementById('results');
+			document.getElementById('totalCount').innerText = inventoryData.length;
+			
+			if (inputVal) { clearBtn.style.display = 'flex'; } else { clearBtn.style.display = 'none'; }
+
+			if (!inputVal) { 
+				resultsDiv.innerHTML = '<div class="empty-state">请输入款号开始查询<br>支持多款号查询，用 / 或空格分隔</div>'; 
+				lastSearchResult = []; return; 
+			}
+			
+			const keywords = inputVal.split(/[/\s,，]+/).filter(k => k.length > 0);
+			const filtered = inventoryData.filter(item => {
+				return keywords.some(keyword => item.style.toLowerCase().includes(keyword.toLowerCase()) || item.color.toLowerCase().includes(keyword.toLowerCase()));
+			});
+			
+			lastSearchResult = filtered.filter((item, index, self) => index === self.findIndex((t) => (t.shelf === item.shelf && t.style === item.style && t.color === item.color)));
+
+			if (lastSearchResult.length === 0) { resultsDiv.innerHTML = '<div class="empty-state">未找到相关记录</div>'; return; }
+			renderSearchResults();
+		}
+
+		function renderSearchResults() {
+			const resultsDiv = document.getElementById('results');
+			if (lastSearchResult.length === 0) return;
+
+			const sortedData = [...lastSearchResult].sort((a, b) => {
+				let compareResult = 0;
+				if (currentSort === 'shelf') {
+					const matchA = a.shelf.match(/([ABC])(\d+)-(\d+)/); const matchB = b.shelf.match(/([ABC])(\d+)-(\d+)/);
+					if (!matchA || !matchB) return 0;
+					if (matchA[1] !== matchB[1]) compareResult = matchA[1].localeCompare(matchB[1]);
+					else if (matchA[2] !== matchB[2]) compareResult = matchA[2] - matchB[2];
+					else compareResult = matchA[3] - matchB[3];
+				} else {
+					const numA = parseFloat(a.style.replace(/[^0-9.]/g, '')) || 0;
+					const numB = parseFloat(b.style.replace(/[^0-9.]/g, '')) || 0;
+					if (numA !== numB) compareResult = numA - numB;
+					else compareResult = a.style.localeCompare(b.style);
+				}
+				return sortDirection === 'asc' ? compareResult : -compareResult;
+			});
+
+			let html = `
+				<div style="display: flex; background: #3498db; color: white; padding: 12px 10px; border-radius: 8px 8px 0 0; font-weight: bold; font-size: 14px;">
+					<div style="flex: 1; cursor: pointer; user-select: none;" onclick="changeSort('shelf')">货架号 <span id="arrow-shelf" style="font-size: 12px; margin-left: 4px;">▲</span></div>
+					<div style="flex: 1.5; cursor: pointer; user-select: none;" onclick="changeSort('style')">款号 <span id="arrow-style" style="font-size: 12px; margin-left: 4px; color: rgba(255,255,255,0.5);">⇅</span></div>
+					<div style="flex: 1.5; text-align: right;">颜色</div>
+				</div>
+				<div style="background: #fff; border-radius: 0 0 8px 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); max-height: 60vh; overflow-y: auto; -webkit-overflow-scrolling: touch; -webkit-transform: translateZ(0); transform: translateZ(0); will-change: transform;">`;
+			
+			sortedData.forEach(item => {
+				html += `<div style="display: flex; padding: 12px 10px; border-bottom: 1px solid #eee; align-items: center; font-size: 14px;">
+							<div style="flex: 1; font-weight: bold; color: #e74c3c;">${item.shelf}</div>
+							<div style="flex: 1.5; color: #2c3e50; font-weight: 500;">${item.style}</div>
+							<div style="flex: 1.5; color: #27ae60; text-align: right;">${item.color}</div>
+						 </div>`;
+			});
+			html += `</div>`;
+			resultsDiv.innerHTML = html;
+			updateSortUI();
+		}
+
+		// ================= 管理功能 =================
+		function renderManageList() {
+			const keyword = document.getElementById('manageSearchInput').value.trim().toLowerCase();
+			const listDiv = document.getElementById('manageList');
+			let html = '';
+			inventoryData.forEach((item, index) => {
+				if (keyword && !item.shelf.toLowerCase().includes(keyword) && !item.style.toLowerCase().includes(keyword) && !item.color.toLowerCase().includes(keyword)) return; 
+				
+				html += `<div class="manage-item">
+							<div class="manage-item-info"><b>${item.shelf}</b> | ${item.style} - ${item.color}</div>
+							<div class="manage-item-actions">
+								<button class="btn btn-primary" onclick="openEditModal(${index})">编辑</button>
+								<button class="btn btn-danger" onclick="deleteItem(${index})">删除</button>
+							</div>
+						 </div>`;
+			});
+			listDiv.innerHTML = html || '<div class="empty-state">暂无匹配数据</div>';
+		}
+
+		function addItem() {
+			const warehouseSel = document.getElementById('addWarehouse').value;
+			let warehouse = warehouseSel;
+			let shelfNum = '';
+
+			if (warehouseSel === 'OTHER') {
+				warehouse = document.getElementById('addWarehouseOther').value.trim();
+				shelfNum = document.getElementById('addShelfNum').value.trim();
+				if (!warehouse) { alert('⚠️ 请填写自定义仓库代码！'); return; }
+			} else {
+				const group = document.getElementById('addShelfGroup').value;
+				const pos = document.getElementById('addShelfPos').value;
+				shelfNum = `${group}-${pos}`;
+			}
+
+			const style = document.getElementById('addStyle').value.trim();
+			const color = document.getElementById('addColor').value.trim();
+			const shelf = warehouse + shelfNum; 
+			
+			if (!shelfNum || !style || !color) { alert('⚠️ 请填写完整信息！'); return; }
+
+			const existingItems = inventoryData.filter(item => item.style.toLowerCase() === style.toLowerCase());
+			if (existingItems.length > 0) {
+				let msg = `⚠️ 提示：款号【${style}】已存在于以下货架：\n\n`;
+				existingItems.forEach(item => { msg += `📍 ${item.shelf} - ${item.color}\n`; });
+				msg += `\n请确认是否重复录入？(确定继续，取消放弃)`;
+				if (!confirm(msg)) { return; }
+			}
+
+			const snapshotBefore = JSON.stringify(inventoryData);
+			inventoryData.push({ shelf, style, color });
+			pushHistoryEntry('add', `➕ 添加：${shelf} / ${style} / ${color}`, snapshotBefore);
+			saveLocalData(); 
+			document.getElementById('addShelfNum').value = ''; document.getElementById('addStyle').value = ''; document.getElementById('addColor').value = '';
+			renderManageList();
+			alert('✅ 添加成功！数据已自动保存。');
+		}
+
+		// 货架号级联下拉：填充选项 + 根据仓库选择切换显示
+		function populateShelfCascadeOptions() {
+			const groupSel = document.getElementById('addShelfGroup');
+			const posSel = document.getElementById('addShelfPos');
+			if (!groupSel || !posSel) return;
+			groupSel.innerHTML = [1, 2, 3].map(n => `<option value="${n}">${n}</option>`).join('');
+			posSel.innerHTML = Array.from({ length: 30 }, (_, i) => i + 1).map(n => `<option value="${n}">${n}</option>`).join('');
+		}
+
+		function handleAddWarehouseChange() {
+			const wh = document.getElementById('addWarehouse').value;
+			const cascade = document.getElementById('addShelfCascade');
+			const freeInput = document.getElementById('addShelfNum');
+			const otherInput = document.getElementById('addWarehouseOther');
+			if (wh === 'OTHER') {
+				cascade.style.display = 'none';
+				freeInput.style.display = 'block';
+				otherInput.style.display = 'block';
+			} else {
+				cascade.style.display = 'flex';
+				freeInput.style.display = 'none';
+				otherInput.style.display = 'none';
+			}
+		}
+
+		function batchAddItems() {
+			const text = document.getElementById('batchInput').value.trim();
+			if (!text) { alert('请输入内容！'); return; }
+			const lines = text.split('\n');
+			let successCount = 0; let duplicateCount = 0; let duplicateItems = []; let errorLines = [];
+			const snapshotBefore = JSON.stringify(inventoryData);
+			
+			lines.forEach((line, index) => {
+				line = line.trim(); if (!line) return;
+				const parts = line.split('/');
+				if (parts.length === 3) {
+					const shelf = parts[0].trim(); const style = parts[1].trim(); const color = parts[2].trim();
+					const isDuplicate = inventoryData.some(item => item.style.toLowerCase() === style.toLowerCase() && item.color.toLowerCase() === color.toLowerCase());
+					if (isDuplicate) { duplicateCount++; duplicateItems.push(`${style} - ${color}`); } 
+					else { inventoryData.push({ shelf, style, color }); successCount++; }
+				} else { errorLines.push(index + 1); }
+			});
+			
+			if (successCount > 0) pushHistoryEntry('batch', `📦 批量入库 ${successCount} 条数据`, snapshotBefore);
+			saveLocalData(); renderManageList(); document.getElementById('batchInput').value = '';
+			let msg = `✅ 成功添加 ${successCount} 条数据！`;
+			if (duplicateCount > 0) { 
+				const uniqueDuplicates = [...new Set(duplicateItems)];
+				let dupShow = uniqueDuplicates.slice(0, 20).join('\n');
+				if (uniqueDuplicates.length > 20) dupShow += `\n...等共 ${uniqueDuplicates.length} 条`;
+				msg += `\n\n⚠️ 跳过 ${duplicateCount} 条已存在的数据（同款号且同颜色）：\n${dupShow}`; 
+			}
+			if (errorLines.length > 0) msg += `\n\n❌ 第 ${errorLines.join(', ')} 行格式错误，已跳过。`; 
+			alert(msg);
+		}
+
+		// 打开编辑弹窗
+		function openEditModal(index) {
+			editingIndex = index;
+			const item = inventoryData[index];
+			
+			let wh = 'C'; let num = '';
+			if(item.shelf && item.shelf.length > 0) {
+				wh = item.shelf.charAt(0).toUpperCase();
+				num = item.shelf.substring(1);
+			}
+			
+			document.getElementById('editWarehouse').value = wh;
+			document.getElementById('editShelfNum').value = num;
+			document.getElementById('editStyle').value = item.style;
+			document.getElementById('editColor').value = item.color;
+			
+			document.getElementById('editModalTitle').innerText = '编辑记录';
+			document.getElementById('editModal').classList.add('show');
+		}
+
+		function closeEditModal() {
+			document.getElementById('editModal').classList.remove('show');
+			editingIndex = null;
+		}
+
+		function saveEditItem() {
+			if (editingIndex === null) return;
+			
+			const warehouse = document.getElementById('editWarehouse').value;
+			const shelfNum = document.getElementById('editShelfNum').value.trim();
+			const style = document.getElementById('editStyle').value.trim();
+			const color = document.getElementById('editColor').value.trim();
+			const shelf = warehouse + shelfNum; 
+			
+			if (!shelfNum || !style || !color) { alert('⚠️ 请填写完整信息！'); return; }
+
+			const snapshotBefore = JSON.stringify(inventoryData);
+			const oldItem = inventoryData[editingIndex];
+			inventoryData[editingIndex] = { shelf, style, color };
+			pushHistoryEntry('edit', `✏️ 编辑：${oldItem.shelf}/${oldItem.style}/${oldItem.color} → ${shelf}/${style}/${color}`, snapshotBefore);
+			saveLocalData();
+			closeEditModal();
+			renderManageList();
+			alert('✅ 修改成功！');
+		}
+
+		function deleteItem(index) {
+			const item = inventoryData[index];
+			if (confirm(`确定删除这条记录吗？\n${item.shelf} / ${item.style} / ${item.color}`)) { 
+				const snapshotBefore = JSON.stringify(inventoryData);
+				inventoryData.splice(index, 1); 
+				pushHistoryEntry('delete', `🗑️ 删除：${item.shelf} / ${item.style} / ${item.color}`, snapshotBefore);
+				saveLocalData(); 
+				renderManageList(); 
+			}
+		}
+
+		// ================= 快速改架功能 =================
+		let moveParseResults = [];
+
+		function normalizeMoveText(text) {
+			return text
+				.replace(/[－—]/g, '-')
+				.replace(/(\d)一(\d)/g, '$1-$2')
+				.replace(/(\d)一/g, '$1-')
+				.replace(/一(\d)/g, '-$1');
+		}
+
+		function parseMoveMessages() {
+			const raw = document.getElementById('moveInput').value;
+			const lines = raw.split('\n').map(l => l.trim()).filter(l => l);
+			if (lines.length === 0) { alert('请先粘贴消息！'); return; }
+
+			const moveKeywords = ['移入','搬入','移到','移至','搬到','搬至','放入','放到','入库','上架','入','到','至'];
+			const shelfRegex = /([ABCabc])\s*([0-9]+\s*-\s*[0-9]+)/;
+			const styleRegex = /^([A-Za-z0-9]+(?:-[A-Za-z0-9]+){0,2})/;
+
+			moveParseResults = lines.map(line => {
+				const norm = normalizeMoveText(line);
+				const styleMatch = norm.match(styleRegex);
+				const style = styleMatch ? styleMatch[1] : '';
+				let remainder = styleMatch ? norm.slice(styleMatch[0].length) : norm;
+
+				const shelfMatch = remainder.match(shelfRegex);
+				let newShelf = '';
+				if (shelfMatch) {
+					newShelf = shelfMatch[1].toUpperCase() + shelfMatch[2].replace(/\s+/g, '');
+					remainder = remainder.replace(shelfMatch[0], '');
+				}
+
+				moveKeywords.forEach(kw => { remainder = remainder.split(kw).join(''); });
+				remainder = remainder.replace(/[架号子，,。！!\s]/g, '');
+				const color = remainder;
+
+				// 含"移"/"搬"字样的判定为【移库】（货架上原本就有，只是挪个位置）；
+				// 否则（比如只写"入"/"到"）判定为【新入库】（货架上原本没有，是新到货）。
+				const actionType = /移|搬/.test(norm) ? 'move' : 'add';
+
+				let candidates = [];
+				let isDuplicate = false;
+				if (style) {
+					if (actionType === 'move') {
+						candidates = inventoryData
+							.map((item, idx) => ({ item, idx }))
+							.filter(({ item }) => item.style.toLowerCase() === style.toLowerCase());
+						if (color && candidates.length > 1) {
+							const colorFiltered = candidates.filter(({ item }) => item.color.includes(color) || color.includes(item.color));
+							if (colorFiltered.length > 0) candidates = colorFiltered;
+						}
+					} else {
+						// 新入库前查重：完全同款号同颜色的就不重复添加
+						isDuplicate = inventoryData.some(item => item.style.toLowerCase() === style.toLowerCase() && item.color.toLowerCase() === color.toLowerCase());
+					}
+				}
+
+				return { raw: line, style, color, newShelf, actionType, candidates, isDuplicate, selectedIdx: candidates.length > 0 ? candidates[0].idx : null };
+			});
+
+			renderMoveResults();
+		}
+
+		function renderMoveResults() {
+			const container = document.getElementById('moveResultContainer');
+			if (moveParseResults.length === 0) { container.innerHTML = ''; return; }
+
+			let html = '';
+			moveParseResults.forEach((r, i) => {
+				if (!r.style || !r.newShelf) {
+					html += `<div class="manage-item">
+						<div class="manage-item-info">❌ 无法识别："${r.raw}"<br><span style="color:#e74c3c;font-size:12px;">未能提取到款号或目标货架，请手动修改此条</span></div>
+					</div>`;
+				} else if (r.actionType === 'add') {
+					if (r.isDuplicate) {
+						html += `<div class="manage-item">
+							<div class="manage-item-info">⚠️ 款号【${r.style}】（${r.color}）已存在，跳过不重复添加</div>
+						</div>`;
+					} else {
+						html += `<div class="manage-item">
+							<div class="manage-item-info">🆕 新入库：款号【${r.style}】${r.color ? '（' + r.color + '）' : ''} → 货架 <b style="color:#3498db;">${r.newShelf}</b></div>
+						</div>`;
+					}
+				} else if (r.candidates.length === 0) {
+					html += `<div class="manage-item">
+						<div class="manage-item-info">⚠️ 移库：款号【${r.style}】未在库存中找到<br><span style="font-size:12px;color:#7f8c8d;">目标货架：${r.newShelf}${r.color ? '　颜色：' + r.color : ''}（判定为移库但找不到原记录，不会自动新增；如果其实是新到货，把消息里的"移/移到"去掉再解析一次）</span></div>
+					</div>`;
+				} else {
+					const options = r.candidates.map(({ item, idx }) =>
+						`<option value="${idx}" ${idx === r.selectedIdx ? 'selected' : ''}>${item.shelf} - ${item.color}</option>`
+					).join('');
+					html += `<div class="manage-item" style="flex-direction:column;align-items:stretch;">
+						<div class="manage-item-info">✅ 移库：款号【${r.style}】${r.color ? '（' + r.color + '）' : ''} → 新货架 <b style="color:#2ecc71;">${r.newShelf}</b></div>
+						${r.candidates.length > 1 ? `<div style="font-size:12px;color:#f39c12;margin:5px 0;">找到 ${r.candidates.length} 条同款号记录，请选择要移动的具体记录：</div>` : ''}
+						<select onchange="moveParseResults[${i}].selectedIdx = parseInt(this.value)" style="margin-top:5px;">${options}</select>
+					</div>`;
+				}
+			});
+			html += `<button class="btn btn-success" style="margin-top:10px;" onclick="applyMoveChanges()">✅ 确认执行</button>`;
+			container.innerHTML = html;
+		}
+
+		function applyMoveChanges() {
+			let addCount = 0; let moveCount = 0; let skipCount = 0;
+			const snapshotBefore = JSON.stringify(inventoryData);
+			moveParseResults.forEach(r => {
+				if (!r.style || !r.newShelf) { skipCount++; return; }
+				if (r.actionType === 'add') {
+					if (r.isDuplicate) { skipCount++; }
+					else { inventoryData.push({ shelf: r.newShelf, style: r.style, color: r.color || '' }); addCount++; }
+				} else if (r.selectedIdx !== null && r.candidates.length > 0) {
+					inventoryData[r.selectedIdx].shelf = r.newShelf;
+					moveCount++;
+				} else {
+					skipCount++;
+				}
+			});
+			if (addCount > 0 || moveCount > 0) pushHistoryEntry('move', `🚚 快速处理：新入库 ${addCount} 条，移库 ${moveCount} 条`, snapshotBefore);
+			saveLocalData();
+			renderManageList();
+			searchData();
+			document.getElementById('moveInput').value = '';
+			moveParseResults = [];
+			document.getElementById('moveResultContainer').innerHTML = '';
+			alert(`✅ 处理完成！\n新入库：${addCount} 条\n移库：${moveCount} 条\n跳过（未识别/未找到/重复）：${skipCount} 条`);
+		}
+
+		function resetData() {
+			if (confirm('⚠️ 确定要清空所有数据、恢复到全新空系统吗？\n库存记录、装包备忘、物流公司、工作日记（含所有图片）都会被清空！\n（此操作会记入操作日志，如果误操作可以在下方回滚撤销）')) {
+				const snapshotBefore = JSON.stringify(inventoryData);
+				const memoBefore = JSON.stringify(memoData);
+				const logisticsBefore = JSON.stringify(logisticsData);
+				const journalBefore = JSON.stringify(journalData);
+
+				inventoryData = JSON.parse(JSON.stringify(defaultData));
+				memoData = [];
+				logisticsData = [];
+				journalData = [];
+
+				pushHistoryEntry('reset', `♻️ 清空所有数据（库存+备忘+物流+日记），恢复全新系统`, snapshotBefore, { memo: memoBefore, logistics: logisticsBefore, journal: journalBefore });
+
+				saveLocalData(); saveMemoData(); saveLogisticsData(); saveJournalData();
+				const manageSearchInput = document.getElementById('manageSearchInput');
+				if (manageSearchInput) manageSearchInput.value = '';
+				renderManageList(); searchData(); renderMemoList();
+				renderLogisticsMap(); renderLogisticsList(); renderJournalTimeline();
+				alert('✅ 已清空所有数据，系统恢复到全新状态！');
+			}
+		}
+
+		// ================= 操作日志 / 回滚功能 =================
+		function formatHistoryTime(isoStr) {
+			const d = new Date(isoStr);
+			const pad = n => String(n).padStart(2, '0');
+			return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+		}
+
+		function renderHistoryList() {
+			const container = document.getElementById('historyList');
+			if (!container) return;
+			if (historyLog.length === 0) {
+				container.innerHTML = '<div class="empty-state">暂无操作记录</div>';
+				return;
+			}
+			let html = '';
+			historyLog.forEach((entry) => {
+				html += `<div class="manage-item">
+					<div class="manage-item-info">
+						<span style="color:#7f8c8d;font-size:12px;">${formatHistoryTime(entry.time)}</span><br>
+						${entry.description}
+					</div>
+					<div class="manage-item-actions">
+						<button class="btn btn-warning" onclick="rollbackTo('${entry.id}')">回滚到此之前</button>
+					</div>
+				</div>`;
+			});
+			container.innerHTML = html;
+		}
+
+		function rollbackTo(entryId) {
+			const entry = historyLog.find(e => String(e.id) === String(entryId));
+			if (!entry) { alert('❌ 未找到该条日志，可能已被清空。'); return; }
+
+			const hasExtra = entry.extra && (entry.extra.memo || entry.extra.logistics || entry.extra.journal);
+			const extraNote = hasExtra ? '\n（此操作同时改动过备忘/物流/日记数据，回滚会一并恢复）' : '';
+			if (!confirm(`确定要回滚吗？\n\n将撤销「${entry.description}」以及此后的所有操作，\n数据会恢复到 ${formatHistoryTime(entry.time)} 之前的状态。${extraNote}`)) return;
+
+			inventoryData = JSON.parse(entry.snapshot);
+			if (entry.extra) {
+				if (entry.extra.memo) { memoData = JSON.parse(entry.extra.memo); saveMemoData(); }
+				if (entry.extra.logistics) { logisticsData = JSON.parse(entry.extra.logistics); saveLogisticsData(); }
+				if (entry.extra.journal) { journalData = JSON.parse(entry.extra.journal); saveJournalData(); }
+			}
+
+			saveLocalData();
+			renderManageList();
+			renderHistoryList();
+			renderMemoList();
+			searchData();
+			renderLogisticsMap(); renderLogisticsList();
+			renderJournalTimeline();
+			alert('✅ 已回滚！');
+		}
+
+		function clearHistoryLog() {
+			if (historyLog.length === 0) { alert('日志本来就是空的。'); return; }
+			if (confirm('确定要清空操作日志吗？\n（只清空日志记录，不会影响当前库存数据）')) {
+				historyLog = [];
+				saveHistoryLog();
+				renderHistoryList();
+			}
+		}
+
+		// ================= ZIP 数据库功能 =================
+		async function exportAllDataZIP() {
+			try {
+				const zip = new JSZip();
+				zip.file("inventory.json", JSON.stringify(inventoryData, null, 2));
+				zip.file("memos.json", JSON.stringify(memoData, null, 2));
+				zip.file("logistics.json", JSON.stringify(logisticsData, null, 2));
+				zip.file("journal.json", JSON.stringify(journalData, null, 2));
+				zip.file("history.json", JSON.stringify(historyLog, null, 2));
+				zip.file("metadata.json", JSON.stringify({
+					exportDate: new Date().toISOString(), version: "2.0",
+					inventoryCount: inventoryData.length, memoCount: memoData.length,
+					logisticsCount: logisticsData.length, journalCount: journalData.length,
+					historyCount: historyLog.length
+				}, null, 2));
+				
+				const blob = await zip.generateAsync({ type: "blob" });
+				
+				if (navigator.share && navigator.canShare) {
+					const file = new File([blob], `仓库数据库_${Date.now()}.zip`, { type: 'application/zip' });
+					if (navigator.canShare({ files: [file] })) {
+						await navigator.share({ files: [file], title: '仓库数据库备份', text: '请选择保存位置' });
+						alert(`✅ 分享成功！\n\n包含：\n- 库存：${inventoryData.length} 条\n- 备忘：${memoData.length} 条\n- 物流公司：${logisticsData.length} 条\n- 日记：${journalData.length} 条\n- 操作日志：${historyLog.length} 条`);
+						return;
+					}
+				}
+				
+				const url = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = url; a.download = `仓库数据库_${Date.now()}.zip`;
+				document.body.appendChild(a); a.click(); document.body.removeChild(a);
+				URL.revokeObjectURL(url);
+				alert(`✅ ZIP 已生成！\n如果未保存，请检查浏览器设置。`);
+			} catch (error) { alert('❌ 导出失败：' + error.message); }
+		}
+
+		async function importZIP(event) {
+			const file = event.target.files[0];
+			if (!file) return;
+			try {
+				const zip = await JSZip.loadAsync(file);
+				const inventoryFile = zip.file("inventory.json");
+				if (inventoryFile) {
+					const snapshotBefore = JSON.stringify(inventoryData);
+					inventoryData = JSON.parse(await inventoryFile.async("text"));
+					pushHistoryEntry('import', `📂 导入ZIP备份（覆盖为 ${inventoryData.length} 条库存）`, snapshotBefore);
+					saveLocalData();
+				}
+				const memoFile = zip.file("memos.json");
+				if (memoFile) {
+					memoData = migrateMemoData(JSON.parse(await memoFile.async("text")));
+					saveMemoData();
+				}
+				const logisticsFile = zip.file("logistics.json");
+				if (logisticsFile) {
+					try { logisticsData = migrateLogisticsData(JSON.parse(await logisticsFile.async("text"))); saveLogisticsData(); } catch (e) { /* 忽略损坏的文件 */ }
+				}
+				const journalFile = zip.file("journal.json");
+				if (journalFile) {
+					try { journalData = JSON.parse(await journalFile.async("text")); saveJournalData(); } catch (e) { /* 忽略损坏的文件 */ }
+				}
+				const historyFile = zip.file("history.json");
+				if (historyFile) {
+					try { historyLog = JSON.parse(await historyFile.async("text")); saveHistoryLog(); } catch (e) { /* 忽略损坏的日志文件，不影响主数据恢复 */ }
+				}
+				renderManageList(); searchData(); renderMemoList(); renderHistoryList();
+				renderLogisticsMap(); renderLogisticsList(); renderJournalTimeline();
+				alert(`✅ 导入成功！\n库存：${inventoryData.length} 条\n备忘：${memoData.length} 条\n物流公司：${logisticsData.length} 条\n日记：${journalData.length} 条`);
+			} catch (error) { alert('❌ 导入失败：' + error.message); }
+			event.target.value = '';
+		}
+
+		// ================= 装包备忘功能 =================
+		function clearMemoSearch() {
+			document.getElementById('memoSearchInput').value = '';
+			renderMemoList();
+			document.getElementById('clearMemoBtn').style.display = 'none';
+		}
+
+		function toggleMemoSearchBar() {
+			const bar = document.getElementById('memoSearchBar');
+			const showing = bar.style.display !== 'none';
+			if (showing) {
+				bar.style.display = 'none';
+				document.getElementById('memoSearchInput').value = '';
+				renderMemoList();
+			} else {
+				bar.style.display = 'block';
+				document.getElementById('memoSearchInput').focus();
+			}
+		}
+
+		function changeMemoSort(field) {
+			if (memoSortField === field) {
+				memoSortDir = memoSortDir === 'asc' ? 'desc' : 'asc';
+			} else {
+				memoSortField = field;
+				memoSortDir = field === 'name' ? 'asc' : 'desc';
+			}
+			renderMemoList();
+		}
+
+		function updateMemoSortUI() {
+			['createdAt', 'updatedAt', 'name'].forEach(f => {
+				const btn = document.getElementById('memoSort_' + f);
+				if (!btn) return;
+				if (f === memoSortField) {
+					btn.classList.add('active');
+					btn.innerText = btn.dataset.label + (memoSortDir === 'asc' ? ' ▲' : ' ▼');
+				} else {
+					btn.classList.remove('active');
+					btn.innerText = btn.dataset.label;
+				}
+			});
+		}
+
+		function openMemoModal(id = null) {
+			const modal = document.getElementById('memoModal');
+			const title = document.getElementById('modalTitle');
+			const submitBtn = document.getElementById('memoSubmitBtn');
+			if (id !== null) {
+				const item = memoData.find(m => m.id === id);
+				if (item) {
+					document.getElementById('memoName').value = item.name || '';
+					document.getElementById('memoTagText').value = item.tagText || '';
+					document.getElementById('memoLogistics').value = item.logistics || '';
+					document.getElementById('memoRemark').value = item.remark || '';
+					currentTagImages = [...(item.tagImages || [])];
+					currentRemarkImages = [...(item.remarkImages || [])];
+					editingMemoId = id; title.innerText = '修改备忘';
+					submitBtn.innerText = '确认修改'; submitBtn.className = 'btn btn-warning';
+				}
+			} else {
+				document.getElementById('memoName').value = '';
+				document.getElementById('memoTagText').value = '';
+				document.getElementById('memoLogistics').value = '';
+				document.getElementById('memoRemark').value = '';
+				currentTagImages = []; currentRemarkImages = [];
+				editingMemoId = null; title.innerText = '添加备忘';
+				submitBtn.innerText = '确认添加'; submitBtn.className = 'btn btn-success';
+			}
+			renderThumbGrid('tag'); renderThumbGrid('remark');
+			modal.classList.add('show');
+		}
+
+		function closeMemoModal() {
+			document.getElementById('memoModal').classList.remove('show');
+			editingMemoId = null;
+		}
+
+		function saveMemo() {
+			const name = document.getElementById('memoName').value.trim();
+			const tagText = document.getElementById('memoTagText').value.trim();
+			const logistics = document.getElementById('memoLogistics').value.trim();
+			const remark = document.getElementById('memoRemark').value.trim();
+			if (!name) { alert('⚠️ 请填写客户名称！'); return; }
+			try {
+				const now = new Date().toISOString();
+				if (editingMemoId !== null) {
+					const index = memoData.findIndex(m => m.id === editingMemoId);
+					if (index !== -1) {
+						memoData[index].name = name;
+						memoData[index].tagText = tagText;
+						memoData[index].logistics = logistics;
+						memoData[index].remark = remark;
+						memoData[index].tagImages = [...currentTagImages];
+						memoData[index].remarkImages = [...currentRemarkImages];
+						memoData[index].updatedAt = now;
+					}
+					alert('✅ 修改成功！');
+				} else {
+					memoData.unshift({
+						id: Date.now() + Math.random(),
+						name, tagText, logistics, remark,
+						tagImages: [...currentTagImages],
+						remarkImages: [...currentRemarkImages],
+						createdAt: now, updatedAt: now
+					});
+					alert('✅ 添加成功！');
+				}
+				saveMemoData(); closeMemoModal(); renderMemoList();
+			} catch (e) { alert('❌ 失败：' + e.message); }
+		}
+
+		function renderMemoList() {
+			updateMemoSortUI();
+			const keywordInput = document.getElementById('memoSearchInput');
+			const keyword = keywordInput ? keywordInput.value.trim().toLowerCase() : '';
+			const clearBtn = document.getElementById('clearMemoBtn');
+			if (clearBtn) clearBtn.style.display = keyword ? 'flex' : 'none';
+
+			let list = memoData.filter(item => {
+				if (!keyword) return true;
+				return (item.name || '').toLowerCase().includes(keyword)
+					|| (item.tagText || '').toLowerCase().includes(keyword)
+					|| (item.logistics || '').toLowerCase().includes(keyword)
+					|| (item.remark || '').toLowerCase().includes(keyword);
+			});
+
+			list = [...list].sort((a, b) => {
+				let cmp = 0;
+				if (memoSortField === 'name') cmp = (a.name || '').localeCompare(b.name || '');
+				else cmp = new Date(a[memoSortField] || 0) - new Date(b[memoSortField] || 0);
+				return memoSortDir === 'asc' ? cmp : -cmp;
+			});
+
+			const container = document.getElementById('memoListContainer');
+			let html = '';
+			list.forEach(item => {
+				const tagThumbs = (item.tagImages || []).map((src, i) => `<img src="${src}" class="memo-thumb" onclick="openGalleryPreview('memo-tag', ${item.id}, ${i})">`).join('');
+				const remarkThumbs = (item.remarkImages || []).map((src, i) => `<img src="${src}" class="memo-thumb" onclick="openGalleryPreview('memo-remark', ${item.id}, ${i})">`).join('');
+				const timeInfo = `创建于 ${formatHistoryTime(item.createdAt)}` + (item.updatedAt && item.updatedAt !== item.createdAt ? `　·　修改于 ${formatHistoryTime(item.updatedAt)}` : '');
+				html += `
+					<div class="memo-card">
+						<div class="memo-header">
+							<div class="memo-title">👤 ${item.name}</div>
+							<div>
+								<button class="btn btn-primary" style="margin-right: 5px;" onclick="openMemoModal(${item.id})">编辑</button>
+								<button class="btn btn-danger" onclick="deleteMemo(${item.id})">删除</button>
+							</div>
+						</div>
+						<div style="font-size:11px;color:#95a5a6;margin-bottom:8px;">${timeInfo}</div>
+						${(item.tagText || (item.tagImages && item.tagImages.length)) ? `<div class="memo-section-label">🏷 吊牌/洗水唛/主唛</div>${item.tagText ? `<div class="memo-content">${item.tagText}</div>` : ''}${tagThumbs ? `<div class="memo-thumb-row">${tagThumbs}</div>` : ''}` : ''}
+						${item.logistics ? `<div class="memo-section-label">🚚 物流信息</div><div class="memo-content">${item.logistics}</div>` : ''}
+						${item.remark ? `<div class="memo-section-label">📝 备注</div><div class="memo-content">${item.remark}</div>` : ''}
+						${remarkThumbs ? `<div class="memo-thumb-row" style="margin-top:6px;">${remarkThumbs}</div>` : ''}
+					</div>`;
+			});
+			container.innerHTML = html || '<div class="empty-state">暂无备忘记录，点右下角 ➕ 添加</div>';
+		}
+
+		function deleteMemo(id) {
+			if (confirm('确定删除吗？')) {
+				memoData = memoData.filter(m => m.id !== id);
+				saveMemoData(); renderMemoList();
+			}
+		}
+
+		// ================= 物流地图功能 =================
+		function renderLogisticsProvincePicker() {
+			const container = document.getElementById('logisticsProvincePicker');
+			let html = '';
+			LOGISTICS_REGIONS.forEach(region => {
+				html += `<div style="font-size:12px;color:#95a5a6;margin:8px 0 4px;">${region}</div><div class="pill-row" style="margin-bottom:0;">`;
+				REGION_PROVINCES[region].forEach(p => {
+					html += `<button type="button" class="${currentLogisticsProvinces.includes(p) ? 'active' : ''}" onclick="toggleLogisticsProvince('${p}')">${p}</button>`;
+				});
+				html += `</div>`;
+			});
+			container.innerHTML = html;
+		}
+
+		function toggleLogisticsProvince(p) {
+			const idx = currentLogisticsProvinces.indexOf(p);
+			if (idx === -1) currentLogisticsProvinces.push(p); else currentLogisticsProvinces.splice(idx, 1);
+			renderLogisticsProvincePicker();
+		}
+
+		// ---- 物流地图（纯CSS离线方案，不依赖任何网络请求）----
+		function renderLogisticsMap() {
+			const container = document.getElementById('regionMap');
+			if (!container) return;
+			let html = '';
+			LOGISTICS_REGIONS.forEach(region => {
+				const provinceSet = REGION_PROVINCES[region];
+				const count = logisticsData.filter(c => (c.provinces || []).some(p => provinceSet.includes(p))).length;
+				const activeClass = selectedRegion === region ? 'active' : '';
+				html += `<div class="region-tile ${activeClass}" data-region="${region}" onclick="filterByRegion('${region}')">
+					${region}
+					${count > 0 ? `<span class="region-badge">${count}</span>` : ''}
+				</div>`;
+			});
+			container.innerHTML = html;
+		}
+
+		function filterByRegion(region) {
+			selectedRegion = selectedRegion === region ? null : region;
+			renderLogisticsMap();
+			renderLogisticsList();
+		}
+
+		function renderLogisticsList() {
+			const container = document.getElementById('logisticsListContainer');
+			if (!container) return;
+			let list = logisticsData;
+			let emptyHint = '暂无物流公司记录，点右下角 ➕ 添加';
+			if (selectedRegion) {
+				const provinceSet = REGION_PROVINCES[selectedRegion];
+				list = list.filter(c => (c.provinces || []).some(p => provinceSet.includes(p)));
+				emptyHint = '该区域暂无登记的物流公司';
+			}
+			let html = '';
+			list.forEach(item => {
+				html += `
+				<div class="memo-card" style="border-left-color:#3498db;">
+					<div class="memo-header">
+						<div class="memo-title">🚚 ${item.company}</div>
+						<div>
+							<button class="btn btn-primary" style="margin-right:5px;" onclick="openLogisticsModal(${item.id})">编辑</button>
+							<button class="btn btn-danger" onclick="deleteLogistics(${item.id})">删除</button>
+						</div>
+					</div>
+					<div style="font-size:13px;color:#7f8c8d;margin-bottom:6px;">覆盖省份：${(item.provinces || []).join('、') || '未设置'}</div>
+					${item.pickupTime ? `<div style="font-size:13px;color:#e67e22;margin-bottom:4px;">⏰ 收货时间：${item.pickupTime}</div>` : ''}
+					${item.note ? `<div class="memo-content">${item.note}</div>` : ''}
+				</div>`;
+			});
+			container.innerHTML = html || `<div class="empty-state">${emptyHint}</div>`;
+		}
+
+		function openLogisticsModal(id = null) {
+			const modal = document.getElementById('logisticsModal');
+			if (id !== null) {
+				const item = logisticsData.find(l => l.id === id);
+				if (item) {
+					document.getElementById('logisticsCompany').value = item.company || '';
+					document.getElementById('logisticsPickupTime').value = item.pickupTime || '';
+					document.getElementById('logisticsNote').value = item.note || '';
+					currentLogisticsProvinces = [...(item.provinces || [])];
+					editingLogisticsId = id;
+					document.getElementById('logisticsModalTitle').innerText = '修改物流公司';
+				}
+			} else {
+				document.getElementById('logisticsCompany').value = '';
+				document.getElementById('logisticsPickupTime').value = '';
+				document.getElementById('logisticsNote').value = '';
+				currentLogisticsProvinces = [];
+				editingLogisticsId = null;
+				document.getElementById('logisticsModalTitle').innerText = '添加物流公司';
+			}
+			renderLogisticsProvincePicker();
+			modal.classList.add('show');
+		}
+
+		function closeLogisticsModal() {
+			document.getElementById('logisticsModal').classList.remove('show');
+			editingLogisticsId = null;
+		}
+
+		function saveLogistics() {
+			const company = document.getElementById('logisticsCompany').value.trim();
+			const pickupTime = document.getElementById('logisticsPickupTime').value.trim();
+			const note = document.getElementById('logisticsNote').value.trim();
+			if (!company) { alert('⚠️ 请填写物流公司名称！'); return; }
+			if (editingLogisticsId !== null) {
+				const idx = logisticsData.findIndex(l => l.id === editingLogisticsId);
+				if (idx !== -1) {
+					logisticsData[idx] = { ...logisticsData[idx], company, pickupTime, note, provinces: [...currentLogisticsProvinces] };
+				}
+			} else {
+				logisticsData.unshift({ id: Date.now() + Math.random(), company, pickupTime, note, provinces: [...currentLogisticsProvinces], createdAt: new Date().toISOString() });
+			}
+			saveLogisticsData();
+			closeLogisticsModal();
+			renderLogisticsMap(); renderLogisticsList();
+		}
+
+		function deleteLogistics(id) {
+			if (confirm('确定删除这条物流记录吗？')) {
+				logisticsData = logisticsData.filter(l => l.id !== id);
+				saveLogisticsData();
+				renderLogisticsMap(); renderLogisticsList();
+			}
+		}
+
+		// ================= 工作日记功能 =================
+		function renderJournalTimeline() {
+			const container = document.getElementById('journalTimeline');
+			if (!container) return;
+			if (journalData.length === 0) { container.innerHTML = '<div class="empty-state">暂无日记，点右下角 ➕ 记一笔</div>'; return; }
+
+			const grouped = {};
+			journalData.forEach(item => {
+				const d = item.date || (item.createdAt || '').slice(0, 10);
+				if (!grouped[d]) grouped[d] = [];
+				grouped[d].push(item);
+			});
+			const dates = Object.keys(grouped).sort((a, b) => b.localeCompare(a));
+
+			let html = '';
+			dates.forEach(date => {
+				const items = grouped[date].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+				html += `<div class="timeline-day"><div class="timeline-date-label">📅 ${date}</div>`;
+				items.forEach(item => {
+					const timeStr = item.createdAt ? new Date(item.createdAt).toTimeString().slice(0, 5) : '';
+					const imgs = (item.images || []).map((src, i) => `<img src="${src}" class="memo-thumb" onclick="openGalleryPreview('journal', ${item.id}, ${i})">`).join('');
+					html += `<div class="timeline-item">
+						<div class="timeline-dot"></div>
+						<div class="timeline-content">
+							<div style="display:flex;justify-content:space-between;align-items:center;">
+								<span style="font-size:12px;color:#95a5a6;">🕐 ${timeStr}</span>
+								<div>
+									<button class="btn btn-primary" style="margin-right:5px;" onclick="openJournalModal(${item.id})">编辑</button>
+									<button class="btn btn-danger" onclick="deleteJournal(${item.id})">删除</button>
+								</div>
+							</div>
+							${item.text ? `<div class="memo-content" style="margin-top:6px;">${item.text}</div>` : ''}
+							${imgs ? `<div class="memo-thumb-row" style="margin-top:8px;">${imgs}</div>` : ''}
+						</div>
+					</div>`;
+				});
+				html += `</div>`;
+			});
+			container.innerHTML = html;
+		}
+
+		function openJournalModal(id = null) {
+			const modal = document.getElementById('journalModal');
+			if (id !== null) {
+				const item = journalData.find(j => j.id === id);
+				if (item) {
+					document.getElementById('journalDate').value = item.date || '';
+					document.getElementById('journalText').value = item.text || '';
+					currentJournalImages = [...(item.images || [])];
+					editingJournalId = id;
+					document.getElementById('journalModalTitle').innerText = '修改日记';
+				}
+			} else {
+				document.getElementById('journalDate').value = new Date().toISOString().slice(0, 10);
+				document.getElementById('journalText').value = '';
+				currentJournalImages = [];
+				editingJournalId = null;
+				document.getElementById('journalModalTitle').innerText = '记一笔';
+			}
+			renderThumbGrid('journal');
+			modal.classList.add('show');
+		}
+
+		function closeJournalModal() {
+			document.getElementById('journalModal').classList.remove('show');
+			editingJournalId = null;
+		}
+
+		function saveJournal() {
+			const date = document.getElementById('journalDate').value;
+			const text = document.getElementById('journalText').value.trim();
+			if (!date) { alert('⚠️ 请选择日期！'); return; }
+			if (!text && currentJournalImages.length === 0) { alert('⚠️ 请填写文字记录或添加照片！'); return; }
+			const now = new Date().toISOString();
+			if (editingJournalId !== null) {
+				const idx = journalData.findIndex(j => j.id === editingJournalId);
+				if (idx !== -1) {
+					journalData[idx].date = date;
+					journalData[idx].text = text;
+					journalData[idx].images = [...currentJournalImages];
+					journalData[idx].updatedAt = now;
+				}
+			} else {
+				journalData.push({ id: Date.now() + Math.random(), date, text, images: [...currentJournalImages], createdAt: now, updatedAt: now });
+			}
+			saveJournalData();
+			closeJournalModal();
+			renderJournalTimeline();
+		}
+
+		function deleteJournal(id) {
+			if (confirm('确定删除这条日记吗？')) {
+				journalData = journalData.filter(j => j.id !== id);
+				saveJournalData();
+				renderJournalTimeline();
+			}
+		}
+
+		loadLocalData();
+		searchData();
+		populateShelfCascadeOptions();
+		initSearchPosition();
+		updateMemoSortUI();
+
+		// 注册 Service Worker，实现离线可用 + 可安装到主屏幕
+		if ('serviceWorker' in navigator) {
+			window.addEventListener('load', () => {
+				navigator.serviceWorker.register('service-worker.js')
+					.then((reg) => console.log('Service Worker 注册成功:', reg.scope))
+					.catch((err) => console.error('Service Worker 注册失败:', err));
+			});
+		}
+	</script>
+</body>
+</html>
